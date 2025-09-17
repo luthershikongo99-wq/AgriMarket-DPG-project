@@ -1,0 +1,858 @@
+```sql
+-- ======================================================
+-- AgriMarketFlow - Full Migration Script (organized)
+-- ======================================================
+
+-- ---------- 1) Drop DB if exists (clean start) ----------
+IF DB_ID('AgriMarketFlow') IS NOT NULL
+BEGIN
+    ALTER DATABASE AgriMarketFlow SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
+    DROP DATABASE AgriMarketFlow;
+END;
+GO
+
+-- ---------- 2) Create DB and switch to it ----------
+CREATE DATABASE AgriMarketFlow;
+GO
+USE AgriMarketFlow;
+GO
+
+-- ======================================================
+-- 3) Tables (create in dependency order)
+-- ======================================================
+
+CREATE TABLE Location (
+    LocationID INT IDENTITY(1,1) PRIMARY KEY,
+    Region VARCHAR(100) NOT NULL,
+    Town VARCHAR(100) NOT NULL,
+    PostalCode VARCHAR(20)
+);
+GO
+
+CREATE TABLE Admin (
+    AdminID INT IDENTITY(1,1) PRIMARY KEY,
+    FirstName VARCHAR(100) NOT NULL,
+    LastName VARCHAR(100) NOT NULL,
+    WorkCellphoneNumber VARCHAR(20) NOT NULL,
+    WorkEmail VARCHAR(150) NOT NULL UNIQUE,
+    Position VARCHAR(100),
+    HireDate DATE NOT NULL DEFAULT CAST(GETDATE() AS DATE)
+);
+GO
+
+CREATE TABLE AuditLog (
+    AuditLogID INT IDENTITY(1,1) PRIMARY KEY,
+    AdminID INT NULL,
+    DateCreated DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
+    Description NVARCHAR(MAX) NOT NULL,
+    TargetEntityType VARCHAR(100),
+    FOREIGN KEY (AdminID) REFERENCES Admin(AdminID)
+);
+GO
+
+CREATE TABLE OutboundSms (
+    SmsID INT IDENTITY(1,1) PRIMARY KEY,
+    RecipientPhone VARCHAR(20) NOT NULL,
+    Message NVARCHAR(500) NOT NULL,
+    Status VARCHAR(20) NOT NULL DEFAULT 'Pending' CHECK (Status IN ('Pending','Sent','Failed')),
+    DateCreated DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
+    DateSent DATETIME2 NULL
+);
+GO
+
+CREATE TABLE Farmer (
+    FarmerID INT IDENTITY(1,1) PRIMARY KEY,
+    FirstName VARCHAR(100) NOT NULL,
+    LastName VARCHAR(100) NOT NULL,
+    MainCellphoneNumber VARCHAR(20) NOT NULL UNIQUE,
+    MainEmail VARCHAR(150) NOT NULL UNIQUE,
+    FarmName VARCHAR(150),
+    PlotNumber VARCHAR(50),
+    LocationID INT NOT NULL,
+    FOREIGN KEY (LocationID) REFERENCES Location(LocationID)
+);
+GO
+
+CREATE TABLE Retailer (
+    RetailerID INT IDENTITY(1,1) PRIMARY KEY,
+    CompanyName VARCHAR(150) NOT NULL,
+    ManagerFirstName VARCHAR(100) NOT NULL,
+    ManagerLastName VARCHAR(100) NOT NULL,
+    MainCellphoneNumber VARCHAR(20) NOT NULL UNIQUE,
+    MainEmail VARCHAR(150) NOT NULL UNIQUE,
+    LocationID INT NOT NULL,
+    FOREIGN KEY (LocationID) REFERENCES Location(LocationID)
+);
+GO
+
+CREATE TABLE Transporter (
+    TransporterID INT IDENTITY(1,1) PRIMARY KEY,
+    CompanyName VARCHAR(150) NOT NULL,
+    ManagerFirstName VARCHAR(100) NOT NULL,
+    ManagerLastName VARCHAR(100) NOT NULL,
+    MainCellphoneNumber VARCHAR(20) NOT NULL UNIQUE,
+    MainEmail VARCHAR(150) NOT NULL UNIQUE,
+    LocationID INT NOT NULL,
+    FOREIGN KEY (LocationID) REFERENCES Location(LocationID)
+);
+GO
+
+CREATE TABLE Product (
+    ProductID INT IDENTITY(1,1) PRIMARY KEY,
+    ProductName VARCHAR(150) NOT NULL UNIQUE,
+    Category VARCHAR(20) NOT NULL CHECK (Category IN ('Vegetable','Fruit','Grain','Dairy','Livestock')),
+    DefaultUnit VARCHAR(50) NOT NULL
+);
+GO
+
+CREATE TABLE HarvestBatch (
+    HarvestBatchID INT IDENTITY(1,1) PRIMARY KEY,
+    FarmerID INT NOT NULL,
+    ProductID INT NOT NULL,
+    QuantityAvailable DECIMAL(10,2) NOT NULL CHECK (QuantityAvailable >= 0),
+    Unit VARCHAR(20) NOT NULL,
+    PricePerUnit DECIMAL(10,2) NOT NULL CHECK (PricePerUnit > 0),
+    HarvestDate DATE NOT NULL,
+    ExpiryDate DATE NOT NULL CHECK (ExpiryDate > HarvestDate),
+    FOREIGN KEY (FarmerID) REFERENCES Farmer(FarmerID),
+    FOREIGN KEY (ProductID) REFERENCES Product(ProductID)
+);
+GO
+
+CREATE TABLE Orders (
+    OrderID INT IDENTITY(1,1) PRIMARY KEY,
+    RetailerID INT NOT NULL,
+    OrderDate DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
+    TotalAmount DECIMAL(12,2) NOT NULL DEFAULT 0,
+    Status VARCHAR(20) NOT NULL DEFAULT 'Pending' CHECK (Status IN ('Pending','Confirmed','In Transit','Delivered','Cancelled')),
+    FOREIGN KEY (RetailerID) REFERENCES Retailer(RetailerID)
+);
+GO
+
+CREATE TABLE OrderItem (
+    OrderItemID INT IDENTITY(1,1) PRIMARY KEY,
+    OrderID INT NOT NULL,
+    HarvestBatchID INT NOT NULL,
+    QuantityOrdered DECIMAL(10,2) NOT NULL CHECK (QuantityOrdered > 0),
+    PriceAtOrder DECIMAL(10,2) NOT NULL CHECK (PriceAtOrder > 0),
+    UNIQUE (OrderID, HarvestBatchID),
+    FOREIGN KEY (OrderID) REFERENCES Orders(OrderID),
+    FOREIGN KEY (HarvestBatchID) REFERENCES HarvestBatch(HarvestBatchID)
+);
+GO
+
+CREATE TABLE Transport (
+    TransportID INT IDENTITY(1,1) PRIMARY KEY,
+    TransporterID INT NOT NULL,
+    TransportType VARCHAR(50) NOT NULL CHECK (TransportType IN ('Truck','Van','Refrigerated Truck')),
+    Capacity DECIMAL(10,2) NOT NULL CHECK (Capacity > 0),
+    LicensePlate VARCHAR(50) NOT NULL UNIQUE,
+    FOREIGN KEY (TransporterID) REFERENCES Transporter(TransporterID)
+);
+GO
+
+CREATE TABLE Delivery (
+    DeliveryID INT IDENTITY(1,1) PRIMARY KEY,
+    FarmerID INT NOT NULL,
+    RetailerID INT NOT NULL,
+    TransporterID INT NULL,
+    TransportID INT NULL,
+    PickupDateTime DATETIME2,
+    DeliveryDateTime DATETIME2,
+    Status VARCHAR(20) NOT NULL DEFAULT 'Scheduled' CHECK (Status IN ('Scheduled','In Transit','Delivered','Failed')),
+    TrackingNotes NVARCHAR(MAX),
+    FOREIGN KEY (FarmerID) REFERENCES Farmer(FarmerID),
+    FOREIGN KEY (RetailerID) REFERENCES Retailer(RetailerID),
+    FOREIGN KEY (TransporterID) REFERENCES Transporter(TransporterID),
+    FOREIGN KEY (TransportID) REFERENCES Transport(TransportID)
+);
+GO
+
+CREATE TABLE OrderDelivery (
+    OrderID INT NOT NULL,
+    DeliveryID INT NOT NULL,
+    PRIMARY KEY (OrderID, DeliveryID),
+    FOREIGN KEY (OrderID) REFERENCES Orders(OrderID),
+    FOREIGN KEY (DeliveryID) REFERENCES Delivery(DeliveryID)
+);
+GO
+
+CREATE TABLE ServiceArea (
+    TransporterID INT NOT NULL,
+    LocationID INT NOT NULL,
+    PRIMARY KEY (TransporterID, LocationID),
+    FOREIGN KEY (TransporterID) REFERENCES Transporter(TransporterID),
+    FOREIGN KEY (LocationID) REFERENCES Location(LocationID)
+);
+GO
+
+-- ======================================================
+-- 4) Utility / Audit Stored Procedure (after AuditLog exists)
+-- ======================================================
+
+CREATE OR ALTER PROCEDURE dbo.WriteAuditLog
+    @AdminID INT = NULL,
+    @EntityType VARCHAR(100),
+    @Action VARCHAR(20),
+    @Description NVARCHAR(MAX)
+AS
+BEGIN
+    INSERT INTO AuditLog (AdminID, DateCreated, Description, TargetEntityType)
+    VALUES (@AdminID, SYSUTCDATETIME(), CONCAT(@Action, ' on ', @EntityType, ': ', @Description), @EntityType);
+END;
+GO
+
+-- ======================================================
+-- 5) CRUD Stored Procedures and Audit Triggers by Table
+-- ======================================================
+
+-- Location CRUD + Audit Trigger
+CREATE OR ALTER PROCEDURE dbo.InsertLocation
+    @Region VARCHAR(100), @Town VARCHAR(100), @PostalCode VARCHAR(20) = NULL
+AS
+BEGIN
+    INSERT INTO Location (Region, Town, PostalCode)
+    VALUES (@Region, @Town, @PostalCode);
+    SELECT SCOPE_IDENTITY() AS NewLocationID;
+END;
+GO
+CREATE OR ALTER PROCEDURE dbo.GetLocation
+    @LocationID INT
+AS
+BEGIN
+    SELECT * FROM Location WHERE LocationID = @LocationID;
+END;
+GO
+CREATE OR ALTER PROCEDURE dbo.UpdateLocation
+    @LocationID INT, @Region VARCHAR(100), @Town VARCHAR(100), @PostalCode VARCHAR(20) = NULL
+AS
+BEGIN
+    UPDATE Location SET Region=@Region, Town=@Town, PostalCode=@PostalCode WHERE LocationID=@LocationID;
+END;
+GO
+CREATE OR ALTER PROCEDURE dbo.DeleteLocation
+    @LocationID INT
+AS
+BEGIN
+    DELETE FROM Location WHERE LocationID=@LocationID;
+END;
+GO
+CREATE OR ALTER TRIGGER trg_Location_Audit
+ON Location
+AFTER INSERT, UPDATE, DELETE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @Action VARCHAR(20) = 
+        CASE WHEN EXISTS(SELECT 1 FROM inserted) AND EXISTS(SELECT 1 FROM deleted) THEN 'UPDATE' 
+             WHEN EXISTS(SELECT 1 FROM inserted) THEN 'INSERT' 
+             ELSE 'DELETE' END;
+    EXEC dbo.WriteAuditLog NULL, 'Location', @Action, 'Location table changed';
+END;
+GO
+
+-- Admin CRUD + Audit Trigger
+CREATE OR ALTER PROCEDURE dbo.InsertAdmin
+    @FirstName VARCHAR(100), @LastName VARCHAR(100), @WorkCellphoneNumber VARCHAR(20), @WorkEmail VARCHAR(150), @Position VARCHAR(100) = NULL
+AS
+BEGIN
+    INSERT INTO Admin (FirstName, LastName, WorkCellphoneNumber, WorkEmail, Position)
+    VALUES (@FirstName, @LastName, @WorkCellphoneNumber, @WorkEmail, @Position);
+    SELECT SCOPE_IDENTITY() AS NewAdminID;
+END;
+GO
+CREATE OR ALTER PROCEDURE dbo.GetAdmin
+    @AdminID INT
+AS
+BEGIN
+    SELECT * FROM Admin WHERE AdminID = @AdminID;
+END;
+GO
+CREATE OR ALTER PROCEDURE dbo.UpdateAdmin
+    @AdminID INT, @FirstName VARCHAR(100), @LastName VARCHAR(100), @WorkCellphoneNumber VARCHAR(20), @WorkEmail VARCHAR(150), @Position VARCHAR(100) = NULL
+AS
+BEGIN
+    UPDATE Admin SET FirstName=@FirstName, LastName=@LastName, WorkCellphoneNumber=@WorkCellphoneNumber, WorkEmail=@WorkEmail, Position=@Position WHERE AdminID=@AdminID;
+END;
+GO
+CREATE OR ALTER PROCEDURE dbo.DeleteAdmin
+    @AdminID INT
+AS
+BEGIN
+    DELETE FROM Admin WHERE AdminID=@AdminID;
+END;
+GO
+CREATE OR ALTER TRIGGER trg_Admin_Audit
+ON Admin
+AFTER INSERT, UPDATE, DELETE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @Action VARCHAR(20) =
+        CASE WHEN EXISTS(SELECT 1 FROM inserted) AND EXISTS(SELECT 1 FROM deleted) THEN 'UPDATE'
+             WHEN EXISTS(SELECT 1 FROM inserted) THEN 'INSERT' 
+             ELSE 'DELETE' END;
+    EXEC dbo.WriteAuditLog NULL, 'Admin', @Action, 'Admin table changed';
+END;
+GO
+
+-- OutboundSms Procedures + Audit Trigger
+CREATE OR ALTER PROCEDURE dbo.QueueSms
+    @RecipientPhone VARCHAR(20), @Message NVARCHAR(500)
+AS
+BEGIN
+    INSERT INTO OutboundSms (RecipientPhone, Message)
+    VALUES (@RecipientPhone, @Message);
+    SELECT SCOPE_IDENTITY() AS NewSmsID;
+END;
+GO
+CREATE OR ALTER PROCEDURE dbo.MarkSmsSent
+    @SmsID INT, @Status VARCHAR(20)
+AS
+BEGIN
+    UPDATE OutboundSms SET Status = @Status, DateSent = CASE WHEN @Status = 'Sent' THEN SYSUTCDATETIME() ELSE DateSent END WHERE SmsID = @SmsID;
+END;
+GO
+CREATE OR ALTER PROCEDURE dbo.GetPendingSms
+AS
+BEGIN
+    SELECT * FROM OutboundSms WHERE Status = 'Pending' ORDER BY DateCreated;
+END;
+GO
+CREATE OR ALTER TRIGGER trg_OutboundSms_Audit
+ON OutboundSms
+AFTER INSERT, UPDATE, DELETE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @Action VARCHAR(20) =
+        CASE WHEN EXISTS(SELECT 1 FROM inserted) AND EXISTS(SELECT 1 FROM deleted) THEN 'UPDATE'
+             WHEN EXISTS(SELECT 1 FROM inserted) THEN 'INSERT' 
+             ELSE 'DELETE' END;
+    EXEC dbo.WriteAuditLog NULL, 'OutboundSms', @Action, 'OutboundSms queue changed';
+END;
+GO
+
+-- Farmer CRUD + Audit Trigger
+CREATE OR ALTER PROCEDURE dbo.InsertFarmer
+    @FirstName VARCHAR(100), @LastName VARCHAR(100), @MainCellphoneNumber VARCHAR(20), @MainEmail VARCHAR(150),
+    @FarmName VARCHAR(150) = NULL, @PlotNumber VARCHAR(50) = NULL, @LocationID INT
+AS
+BEGIN
+    INSERT INTO Farmer (FirstName, LastName, MainCellphoneNumber, MainEmail, FarmName, PlotNumber, LocationID)
+    VALUES (@FirstName, @LastName, @MainCellphoneNumber, @MainEmail, @FarmName, @PlotNumber, @LocationID);
+    SELECT SCOPE_IDENTITY() AS NewFarmerID;
+END;
+GO
+CREATE OR ALTER PROCEDURE dbo.GetFarmer
+    @FarmerID INT
+AS
+BEGIN
+    SELECT * FROM Farmer WHERE FarmerID = @FarmerID;
+END;
+GO
+CREATE OR ALTER PROCEDURE dbo.UpdateFarmer
+    @FarmerID INT, @FirstName VARCHAR(100), @LastName VARCHAR(100), @MainCellphoneNumber VARCHAR(20), @MainEmail VARCHAR(150),
+    @FarmName VARCHAR(150) = NULL, @PlotNumber VARCHAR(50) = NULL, @LocationID INT
+AS
+BEGIN
+    UPDATE Farmer
+    SET FirstName=@FirstName, LastName=@LastName, MainCellphoneNumber=@MainCellphoneNumber, MainEmail=@MainEmail,
+        FarmName=@FarmName, PlotNumber=@PlotNumber, LocationID=@LocationID
+    WHERE FarmerID=@FarmerID;
+END;
+GO
+CREATE OR ALTER PROCEDURE dbo.DeleteFarmer
+    @FarmerID INT
+AS
+BEGIN
+    DELETE FROM Farmer WHERE FarmerID=@FarmerID;
+END;
+GO
+CREATE OR ALTER TRIGGER trg_Farmer_Audit
+ON Farmer
+AFTER INSERT, UPDATE, DELETE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @Action VARCHAR(20) = 
+        CASE WHEN EXISTS(SELECT 1 FROM inserted) AND EXISTS(SELECT 1 FROM deleted) THEN 'UPDATE' 
+             WHEN EXISTS(SELECT 1 FROM inserted) THEN 'INSERT' 
+             ELSE 'DELETE' 
+        END;
+    EXEC dbo.WriteAuditLog NULL, 'Farmer', @Action, 'Farmer table changed';
+END;
+GO
+
+-- Retailer CRUD + Audit Trigger
+CREATE OR ALTER PROCEDURE dbo.InsertRetailer
+    @CompanyName VARCHAR(150), @ManagerFirstName VARCHAR(100), @ManagerLastName VARCHAR(100), @MainCellphoneNumber VARCHAR(20), @MainEmail VARCHAR(150),
+    @LocationID INT
+AS
+BEGIN
+    INSERT INTO Retailer (CompanyName, ManagerFirstName, ManagerLastName, MainCellphoneNumber, MainEmail, LocationID)
+    VALUES (@CompanyName, @ManagerFirstName, @ManagerLastName, @MainCellphoneNumber, @MainEmail, @LocationID);
+    SELECT SCOPE_IDENTITY() AS NewRetailerID;
+END;
+GO
+CREATE OR ALTER PROCEDURE dbo.GetRetailer
+    @RetailerID INT
+AS
+BEGIN
+    SELECT * FROM Retailer WHERE RetailerID = @RetailerID;
+END;
+GO
+CREATE OR ALTER PROCEDURE dbo.UpdateRetailer
+    @RetailerID INT, @CompanyName VARCHAR(150), @ManagerFirstName VARCHAR(100), @ManagerLastName VARCHAR(100), @MainCellphoneNumber VARCHAR(20), @MainEmail VARCHAR(150),
+    @LocationID INT
+AS
+BEGIN
+    UPDATE Retailer
+    SET CompanyName=@CompanyName, ManagerFirstName=@ManagerFirstName, ManagerLastName=@ManagerLastName,
+        MainCellphoneNumber=@MainCellphoneNumber, MainEmail=@MainEmail, LocationID=@LocationID
+    WHERE RetailerID=@RetailerID;
+END;
+GO
+CREATE OR ALTER PROCEDURE dbo.DeleteRetailer
+    @RetailerID INT
+AS
+BEGIN
+    DELETE FROM Retailer WHERE RetailerID=@RetailerID;
+END;
+GO
+CREATE OR ALTER TRIGGER trg_Retailer_Audit
+ON Retailer
+AFTER INSERT, UPDATE, DELETE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @Action VARCHAR(20) =
+        CASE WHEN EXISTS(SELECT 1 FROM inserted) AND EXISTS(SELECT 1 FROM deleted) THEN 'UPDATE' 
+             WHEN EXISTS(SELECT 1 FROM inserted) THEN 'INSERT' 
+             ELSE 'DELETE' END;
+    EXEC dbo.WriteAuditLog NULL, 'Retailer', @Action, 'Retailer table changed';
+END;
+GO
+
+-- Transporter CRUD + Audit Trigger
+CREATE OR ALTER PROCEDURE dbo.InsertTransporter
+    @CompanyName VARCHAR(150), @ManagerFirstName VARCHAR(100), @ManagerLastName VARCHAR(100), @MainCellphoneNumber VARCHAR(20), @MainEmail VARCHAR(150),
+    @LocationID INT
+AS
+BEGIN
+    INSERT INTO Transporter (CompanyName, ManagerFirstName, ManagerLastName, MainCellphoneNumber, MainEmail, LocationID)
+    VALUES (@CompanyName, @ManagerFirstName, @ManagerLastName, @MainCellphoneNumber, @MainEmail, @LocationID);
+    SELECT SCOPE_IDENTITY() AS NewTransporterID;
+END;
+GO
+CREATE OR ALTER PROCEDURE dbo.GetTransporter
+    @TransporterID INT
+AS
+BEGIN
+    SELECT * FROM Transporter WHERE TransporterID = @TransporterID;
+END;
+GO
+CREATE OR ALTER PROCEDURE dbo.UpdateTransporter
+    @TransporterID INT, @CompanyName VARCHAR(150), @ManagerFirstName VARCHAR(100), @ManagerLastName VARCHAR(100), @MainCellphoneNumber VARCHAR(20), @MainEmail VARCHAR(150),
+    @LocationID INT
+AS
+BEGIN
+    UPDATE Transporter
+    SET CompanyName=@CompanyName, ManagerFirstName=@ManagerFirstName, LastName=@ManagerLastName,
+        MainCellphoneNumber=@MainCellphoneNumber, MainEmail=@MainEmail, LocationID=@LocationID
+    WHERE TransporterID=@TransporterID;
+END;
+GO
+CREATE OR ALTER PROCEDURE dbo.DeleteTransporter
+    @TransporterID INT
+AS
+BEGIN
+    DELETE FROM Transporter WHERE TransporterID=@TransporterID;
+END;
+GO
+CREATE OR ALTER TRIGGER trg_Transporter_Audit
+ON Transporter
+AFTER INSERT, UPDATE, DELETE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @Action VARCHAR(20) = 
+        CASE WHEN EXISTS(SELECT 1 FROM inserted) AND EXISTS(SELECT 1 FROM deleted) THEN 'UPDATE' 
+             WHEN EXISTS(SELECT 1 FROM inserted) THEN 'INSERT' 
+             ELSE 'DELETE' 
+        END;
+    EXEC dbo.WriteAuditLog NULL, 'Transporter', @Action, 'Transporter table changed';
+END;
+GO
+
+-- Product CRUD + Audit Trigger
+CREATE OR ALTER PROCEDURE dbo.InsertProduct
+    @ProductName VARCHAR(150), @Category VARCHAR(20), @DefaultUnit VARCHAR(50)
+AS
+BEGIN
+    INSERT INTO Product (ProductName, Category, DefaultUnit)
+    VALUES (@ProductName, @Category, @DefaultUnit);
+    SELECT SCOPE_IDENTITY() AS NewProductID;
+END;
+GO
+CREATE OR ALTER PROCEDURE dbo.GetProduct
+    @ProductID INT
+AS
+BEGIN
+    SELECT * FROM Product WHERE ProductID = @ProductID;
+END;
+GO
+CREATE OR ALTER PROCEDURE dbo.UpdateProduct
+    @ProductID INT, @ProductName VARCHAR(150), @Category VARCHAR(20), @DefaultUnit VARCHAR(50)
+AS
+BEGIN
+    UPDATE Product SET ProductName=@ProductName, Category=@Category, DefaultUnit=@DefaultUnit WHERE ProductID=@ProductID;
+END;
+GO
+CREATE OR ALTER PROCEDURE dbo.DeleteProduct
+    @ProductID INT
+AS
+BEGIN
+    DELETE FROM Product WHERE ProductID=@ProductID;
+END;
+GO
+CREATE OR ALTER TRIGGER trg_Product_Audit
+ON Product
+AFTER INSERT, UPDATE, DELETE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @Action VARCHAR(20) = 
+        CASE WHEN EXISTS(SELECT 1 FROM inserted) AND EXISTS(SELECT 1 FROM deleted) THEN 'UPDATE' 
+             WHEN EXISTS(SELECT 1 FROM inserted) THEN 'INSERT' 
+             ELSE 'DELETE' 
+        END;
+    EXEC dbo.WriteAuditLog NULL, 'Product', @Action, 'Product table changed';
+END;
+GO
+
+-- HarvestBatch CRUD + Audit Trigger
+CREATE OR ALTER PROCEDURE dbo.InsertHarvestBatch
+    @FarmerID INT, @ProductID INT, @QuantityAvailable DECIMAL(10,2), @Unit VARCHAR(20), @PricePerUnit DECIMAL(10,2), @HarvestDate DATE, @ExpiryDate DATE
+AS
+BEGIN
+    INSERT INTO HarvestBatch (FarmerID, ProductID, QuantityAvailable, Unit, PricePerUnit, HarvestDate, ExpiryDate)
+    VALUES (@FarmerID, @ProductID, @QuantityAvailable, @Unit, @PricePerUnit, @HarvestDate, @ExpiryDate);
+    SELECT SCOPE_IDENTITY() AS NewHarvestBatchID;
+END;
+GO
+CREATE OR ALTER PROCEDURE dbo.GetHarvestBatch
+    @HarvestBatchID INT
+AS
+BEGIN
+    SELECT * FROM HarvestBatch WHERE HarvestBatchID = @HarvestBatchID;
+END;
+GO
+CREATE OR ALTER PROCEDURE dbo.UpdateHarvestBatch
+    @HarvestBatchID INT, @FarmerID INT, @ProductID INT, @QuantityAvailable DECIMAL(10,2), @Unit VARCHAR(20), @PricePerUnit DECIMAL(10,2), @HarvestDate DATE, @ExpiryDate DATE
+AS
+BEGIN
+    UPDATE HarvestBatch
+    SET FarmerID=@FarmerID, ProductID=@ProductID, QuantityAvailable=@QuantityAvailable, Unit=@Unit,
+        PricePerUnit=@PricePerUnit, HarvestDate=@HarvestDate, ExpiryDate=@ExpiryDate
+    WHERE HarvestBatchID=@HarvestBatchID;
+END;
+GO
+CREATE OR ALTER PROCEDURE dbo.DeleteHarvestBatch
+    @HarvestBatchID INT
+AS
+BEGIN
+    DELETE FROM HarvestBatch WHERE HarvestBatchID=@HarvestBatchID;
+END;
+GO
+CREATE OR ALTER TRIGGER trg_HarvestBatch_Audit
+ON HarvestBatch
+AFTER INSERT, UPDATE, DELETE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @Action VARCHAR(20) = 
+        CASE WHEN EXISTS(SELECT 1 FROM inserted) AND EXISTS(SELECT 1 FROM deleted) THEN 'UPDATE'
+             WHEN EXISTS(SELECT 1 FROM inserted) THEN 'INSERT'
+             ELSE 'DELETE'
+        END;
+    EXEC dbo.WriteAuditLog NULL, 'HarvestBatch', @Action, 'HarvestBatch table changed';
+END;
+GO
+
+-- Orders CRUD + Audit Trigger
+CREATE OR ALTER PROCEDURE dbo.InsertOrder
+    @RetailerID INT
+AS
+BEGIN
+    INSERT INTO Orders (RetailerID, OrderDate, TotalAmount, Status)
+    VALUES (@RetailerID, SYSUTCDATETIME(), 0, 'Pending');
+    SELECT SCOPE_IDENTITY() AS NewOrderID;
+END;
+GO
+CREATE OR ALTER PROCEDURE dbo.GetOrder
+    @OrderID INT
+AS
+BEGIN
+    SELECT * FROM Orders WHERE OrderID = @OrderID;
+END;
+GO
+CREATE OR ALTER PROCEDURE dbo.UpdateOrderStatus
+    @OrderID INT, @Status VARCHAR(20)
+AS
+BEGIN
+    UPDATE Orders SET Status = @Status WHERE OrderID = @OrderID;
+END;
+GO
+CREATE OR ALTER PROCEDURE dbo.DeleteOrder
+    @OrderID INT
+AS
+BEGIN
+    DELETE FROM Orders WHERE OrderID = @OrderID;
+END;
+GO
+CREATE OR ALTER TRIGGER trg_Orders_Audit
+ON Orders
+AFTER INSERT, UPDATE, DELETE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @Action VARCHAR(20) =
+        CASE WHEN EXISTS(SELECT 1 FROM inserted) AND EXISTS(SELECT 1 FROM deleted) THEN 'UPDATE'
+             WHEN EXISTS(SELECT 1 FROM inserted) THEN 'INSERT'
+             ELSE 'DELETE'
+        END;
+    EXEC dbo.WriteAuditLog NULL, 'Orders', @Action, 'Orders table changed';
+END;
+GO
+
+-- OrderItem CRUD, Complex Triggers + Audit Trigger
+CREATE OR ALTER PROCEDURE dbo.GetOrderItemsByOrder
+    @OrderID INT
+AS
+BEGIN
+    SELECT * FROM OrderItem WHERE OrderID = @OrderID;
+END;
+GO
+
+CREATE OR ALTER PROCEDURE dbo.DeleteOrderItem
+    @OrderItemID INT
+AS
+BEGIN
+    BEGIN TRAN;
+    DECLARE @hb INT, @qty DECIMAL(10,2), @orderID INT;
+    SELECT @hb = HarvestBatchID, @qty = QuantityOrdered, @orderID = OrderID FROM OrderItem WHERE OrderItemID = @OrderItemID;
+    DELETE FROM OrderItem WHERE OrderItemID = @OrderItemID;
+    IF @hb IS NOT NULL
+    BEGIN
+        UPDATE HarvestBatch SET QuantityAvailable = QuantityAvailable + ISNULL(@qty, 0) WHERE HarvestBatchID = @hb;
+    END
+    IF @orderID IS NOT NULL
+    BEGIN
+        UPDATE Orders
+        SET TotalAmount = ISNULL((SELECT SUM(QuantityOrdered * PriceAtOrder) FROM OrderItem WHERE OrderID = @orderID), 0)
+        WHERE OrderID = @orderID;
+    END
+    COMMIT;
+END;
+GO
+
+CREATE OR ALTER TRIGGER trg_OrderItem_Audit
+ON OrderItem
+AFTER INSERT, UPDATE, DELETE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @Action VARCHAR(20) =
+        CASE WHEN EXISTS(SELECT 1 FROM inserted) AND EXISTS(SELECT 1 FROM deleted) THEN 'UPDATE'
+             WHEN EXISTS(SELECT 1 FROM inserted) THEN 'INSERT'
+             ELSE 'DELETE'
+        END;
+    EXEC dbo.WriteAuditLog NULL, 'OrderItem', @Action, 'OrderItem table changed';
+END;
+GO
+
+CREATE OR ALTER TRIGGER trg_OrderItem_InsteadOfInsert_CheckStock
+ON OrderItem
+INSTEAD OF INSERT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @OrderID INT, @HarvestBatchID INT, @Qty DECIMAL(10,2), @Price DECIMAL(10,2);
+    DECLARE ins_cursor CURSOR LOCAL FAST_FORWARD FOR
+        SELECT OrderID, HarvestBatchID, QuantityOrdered, PriceAtOrder FROM inserted;
+    OPEN ins_cursor;
+    FETCH NEXT FROM ins_cursor INTO @OrderID, @HarvestBatchID, @Qty, @Price;
+    WHILE @@FETCH_STATUS = 0
+    BEGIN
+        DECLARE @Available DECIMAL(10,2);
+        SELECT @Available = QuantityAvailable FROM HarvestBatch WITH (UPDLOCK, HOLDLOCK) WHERE HarvestBatchID = @HarvestBatchID;
+        IF @Available IS NULL
+        BEGIN
+            RAISERROR('HarvestBatch %d does not exist.', 16, 1, @HarvestBatchID);
+            ROLLBACK TRANSACTION;
+            CLOSE ins_cursor; DEALLOCATE ins_cursor;
+            RETURN;
+        END
+        IF @Qty > @Available
+        BEGIN
+            RAISERROR('Not enough stock for HarvestBatch %d. Available=%f, Requested=%f', 16, 1, @HarvestBatchID, @Available, @Qty);
+            ROLLBACK TRANSACTION;
+            CLOSE ins_cursor; DEALLOCATE ins_cursor;
+            RETURN;
+        END
+        UPDATE HarvestBatch SET QuantityAvailable = QuantityAvailable - @Qty WHERE HarvestBatchID = @HarvestBatchID;
+        INSERT INTO OrderItem (OrderID, HarvestBatchID, QuantityOrdered, PriceAtOrder)
+        VALUES (@OrderID, @HarvestBatchID, @Qty, @Price);
+        FETCH NEXT FROM ins_cursor INTO @OrderID, @HarvestBatchID, @Qty, @Price;
+    END
+    CLOSE ins_cursor; DEALLOCATE ins_cursor;
+END;
+GO
+
+CREATE OR ALTER TRIGGER trg_OrderItem_AfterUpdate_AdjustStock
+ON OrderItem
+AFTER UPDATE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @hb INT, @oldQty DECIMAL(10,2), @newQty DECIMAL(10,2);
+    DECLARE cur CURSOR LOCAL FAST_FORWARD FOR
+        SELECT i.HarvestBatchID, d.QuantityOrdered, i.QuantityOrdered
+        FROM inserted i
+        JOIN deleted d ON i.OrderItemID = d.OrderItemID;
+    OPEN cur;
+    FETCH NEXT FROM cur INTO @hb, @oldQty, @newQty;
+    WHILE @@FETCH_STATUS = 0
+    BEGIN
+        DECLARE @diff DECIMAL(10,2) = ISNULL(@newQty,0) - ISNULL(@oldQty,0);
+        IF @diff > 0
+        BEGIN
+            DECLARE @available DECIMAL(10,2);
+            SELECT @available = QuantityAvailable FROM HarvestBatch WITH (UPDLOCK, HOLDLOCK) WHERE HarvestBatchID = @hb;
+            IF @available IS NULL OR @available < @diff
+            BEGIN
+                RAISERROR('Cannot increase quantity: insufficient stock in HarvestBatch %d',16,1,@hb);
+                ROLLBACK TRANSACTION;
+                CLOSE cur; DEALLOCATE cur;
+                RETURN;
+            END
+            UPDATE HarvestBatch SET QuantityAvailable = QuantityAvailable - @diff WHERE HarvestBatchID = @hb;
+        END
+        ELSE IF @diff < 0
+        BEGIN
+            UPDATE HarvestBatch SET QuantityAvailable = QuantityAvailable + ABS(@diff) WHERE HarvestBatchID = @hb;
+        END
+        FETCH NEXT FROM cur INTO @hb, @oldQty, @newQty;
+    END
+    CLOSE cur; DEALLOCATE cur;
+END;
+GO
+
+CREATE OR ALTER TRIGGER trg_OrderItem_AfterDelete_RestoreStock
+ON OrderItem
+AFTER DELETE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @hb INT, @qty DECIMAL(10,2);
+    DECLARE cur CURSOR LOCAL FAST_FORWARD FOR
+        SELECT HarvestBatchID, QuantityOrdered FROM deleted;
+    OPEN cur;
+    FETCH NEXT FROM cur INTO @hb, @qty;
+    WHILE @@FETCH_STATUS = 0
+    BEGIN
+        UPDATE HarvestBatch SET QuantityAvailable = QuantityAvailable + ISNULL(@qty,0) WHERE HarvestBatchID = @hb;
+        FETCH NEXT FROM cur INTO @hb, @qty;
+    END
+    CLOSE cur; DEALLOCATE cur;
+END;
+GO
+
+CREATE OR ALTER TRIGGER trg_OrderItem_RecalcOrderTotal
+ON OrderItem
+AFTER INSERT, UPDATE, DELETE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @AffectedOrders TABLE (OrderID INT PRIMARY KEY);
+    INSERT INTO @AffectedOrders (OrderID)
+    SELECT DISTINCT OrderID FROM (
+        SELECT OrderID FROM inserted
+        UNION
+        SELECT OrderID FROM deleted
+    ) x WHERE OrderID IS NOT NULL;
+    UPDATE o
+    SET TotalAmount = ISNULL(oi.TotalSum, 0)
+    FROM Orders o
+    INNER JOIN @AffectedOrders a ON o.OrderID = a.OrderID
+    LEFT JOIN (
+        SELECT OrderID, SUM(QuantityOrdered * PriceAtOrder) AS TotalSum
+        FROM OrderItem
+        GROUP BY OrderID
+    ) oi ON o.OrderID = oi.OrderID;
+END;
+GO
+
+-- Transport CRUD + Audit Trigger
+CREATE OR ALTER PROCEDURE dbo.InsertTransport
+    @TransporterID INT, @TransportType VARCHAR(50), @Capacity DECIMAL(10,2), @LicensePlate VARCHAR(50)
+AS
+BEGIN
+    INSERT INTO Transport (TransporterID, TransportType, Capacity, LicensePlate)
+    VALUES (@TransporterID, @TransportType, @Capacity, @LicensePlate);
+    SELECT SCOPE_IDENTITY() AS NewTransportID;
+END;
+GO
+CREATE OR ALTER PROCEDURE dbo.GetTransport
+    @TransportID INT
+AS
+BEGIN
+    SELECT * FROM Transport WHERE TransportID = @TransportID;
+END;
+GO
+CREATE OR ALTER PROCEDURE dbo.UpdateTransport
+    @TransportID INT, @TransporterID INT, @TransportType VARCHAR(50), @Capacity DECIMAL(10,2), @LicensePlate VARCHAR(50)
+AS
+BEGIN
+    UPDATE Transport
+    SET TransporterID=@TransporterID, TransportType=@TransportType, Capacity=@Capacity, LicensePlate=@LicensePlate
+    WHERE TransportID=@TransportID;
+END;
+GO
+CREATE OR ALTER PROCEDURE dbo.DeleteTransport
+    @TransportID INT
+AS
+BEGIN
+    DELETE FROM Transport WHERE TransportID=@TransportID;
+END;
+GO
+CREATE OR ALTER TRIGGER trg_Transport_Audit
+ON Transport
+AFTER INSERT, UPDATE, DELETE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @Action VARCHAR(20) =
+        CASE WHEN EXISTS(SELECT 1 FROM inserted) AND EXISTS(SELECT 1 FROM deleted) THEN 'UPDATE'
+             WHEN EXISTS(SELECT 1 FROM inserted) THEN 'INSERT'
+             ELSE 'DELETE'
+        END;
+    EXEC dbo.WriteAuditLog NULL, 'Transport', @Action, 'Transport table changed';
+END;
+GO
+
+-- Delivery CRUD + Audit Trigger
+CREATE OR ALTER PROCEDURE dbo.InsertDelivery
+    @FarmerID INT, @RetailerID INT, @TransporterID INT = NULL, @TransportID INT = NULL,
+    @PickupDateTime DATETIME2 = NULL, @DeliveryDateTime DATETIME2 = NULL, @Status VARCHAR(20) = 'Scheduled', @TrackingNotes NVARCHAR(MAX) = NULL
+AS
+BEGIN
+    INSERT INTO Delivery (FarmerID, RetailerID, TransporterID, TransportID, PickupDateTime, DeliveryDateTime, Status, TrackingNotes)
+    VALUES (@FarmerID, @RetailerID, @TransporterID, @TransportID, @PickupDateTime, @DeliveryDateTime, @Status, @TrackingNotes);
+    SELECT SCOPE_IDENTITY() AS NewDeliveryID;
+END;
+GO
+CREATE OR ALTER PROCEDURE dbo.GetDelivery
+    @DeliveryID INT
+AS
